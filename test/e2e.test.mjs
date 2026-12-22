@@ -8,7 +8,7 @@
 // MODEL_EVAL_E2E_KEEP=1 keeps each test's directory (runs, report, history) and names it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -284,9 +284,13 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
   assert.equal(full.generatedAt, report2.generatedAt);
 });
 
-test('model-eval stops at the cost cap: report marked stopped, nothing recorded', { skip, timeout: 600000 }, (t) => {
+test('model-eval stops at the cost cap: draws in flight stopped, report marked stopped, nothing recorded', { skip, timeout: 600000 }, (t) => {
   const { out, env, args } = setup(t);
+  // Each model's second fr draw hangs for a minute: the stop must cut it short.
+  env.FAKE_API_PLAN = JSON.stringify({ slow: [B, C].map((model) => ({ model, target: `fr-x/${model}/fr/x/2`, ms: 60000 })) });
+  const started = Date.now();
   const r = modelEval([...args, '--languages', 'fr,zh-cn', '--yes', '--record', '--max-cost', '0.000001'], env);
+  assert.ok(Date.now() - started < 45000, 'the hanging draws were stopped, not waited for');
   const said = `${r.stdout}\n${r.stderr}`;
   assert.equal(r.status, 1, said);
   assert.match(r.stdout, /Not recorded: the run stopped at its cost limit/);
@@ -296,8 +300,44 @@ test('model-eval stops at the cost cap: report marked stopped, nothing recorded'
   assert.equal(report.run.stopped.reason, 'cost');
   assert.ok(Object.values(report.verdicts).every((v) => v !== 'PASS'), 'missing data never passes');
   assert.equal(existsSync(path.join(out, 'history', 'fr.jsonl')), false);
-  // The first golden's pair ran (the cap is checked before each launch); the second never did.
-  assert.equal(report.arms.find((a) => a.id === 'zh-cn-x' && a.model === C).present, false);
+  // The first golden's pair was stopped mid-run: rate-check leaves its draws unfinished and
+  // writes no summary, so the arms are missing. The second golden never launched.
+  for (const id of ['fr-x', 'zh-cn-x']) for (const m of [B, C]) assert.equal(report.arms.find((a) => a.id === id && a.model === m).present, false, `${id} × ${m}`);
+  for (const m of [B, C]) {
+    const cell = path.join(report.run.root, 'runs', 'fr-x', m, 'fr', 'x');
+    assert.equal(existsSync(path.join(cell, '1.exit')), true, `${m} draw 1 finished`);
+    assert.equal(existsSync(path.join(cell, '2.exit')), false, `${m} draw 2 was stopped`);
+  }
+  assert.match(r.stdout, /fr-x × claude-sonnet-5: exit 130/);
+});
+
+test('Ctrl-C stops the draws in flight, writes no report, and a rerun resumes', { skip, timeout: 600000 }, async (t) => {
+  const { dir, out, env, args } = setup(t);
+  const slowEnv = { ...env, FAKE_API_PLAN: JSON.stringify({ slow: [B, C].map((model) => ({ model, target: `fa-x/${model}/fa/x/2`, ms: 60000 })) }) };
+  const child = spawn(process.execPath, [BIN, ...args, '--languages', 'fa', '--yes'], { env: slowEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  child.stdout.on('data', (b) => (said += b));
+  child.stderr.on('data', (b) => (said += b));
+  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+  const first = (m) => path.join(dir, 'root', 'runs', 'fa-x', m, 'fa', 'x', '1.exit');
+  const deadline = Date.now() + 60000;
+  while (!(existsSync(first(B)) && existsSync(first(C)))) {
+    assert.ok(Date.now() < deadline, `draw 1 never finished:\n${said}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  child.kill('SIGINT');
+  assert.equal(await exited, 130, said);
+  assert.match(said, /Interrupted: Ctrl-C/);
+  assert.equal(existsSync(path.join(out, 'reports')), false, 'no report from an interrupted run');
+  for (const m of [B, C]) assert.equal(existsSync(path.join(dir, 'root', 'runs', 'fa-x', m, 'fa', 'x', '2.exit')), false);
+
+  // The rerun (no slow draws now) draws only what was left: draw 2 of each model.
+  const again = modelEval([...args, '--languages', 'fa', '--yes'], env);
+  assert.equal(again.status, 1, `${again.stdout}\n${again.stderr}`);
+  assert.match(again.stdout, /rate-check \(resume\) --draws 2/);
+  const [name] = readdirOf(path.join(out, 'reports'));
+  const report = JSON.parse(readFileSync(path.join(out, 'reports', name, 'report.json'), 'utf8'));
+  for (const m of [B, C]) assert.equal(report.arms.find((a) => a.id === 'fa-x' && a.model === m).draws, 2);
 });
 
 function readdirOf(dir) {

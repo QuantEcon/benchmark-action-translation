@@ -13,9 +13,10 @@
 //
 // Anything else throws. Nothing is ever forwarded.
 //
-// FAKE_API_PLAN (JSON) scripts misbehaviour per draw: {refuse: [rule], parityBreak: [rule]}, where
-// a rule is {model, target} and target is a suffix of the draw's `init -t` directory, such as
-// "ml/functions/1". The SSE wire shape is copied from action-translation's
+// FAKE_API_PLAN (JSON) scripts misbehaviour per draw: {refuse: [rule], parityBreak: [rule],
+// slow: [rule + ms]}, where a rule is {model, target} and target is a suffix of the draw's
+// `init -t` directory, such as "ml/functions/1". A slow draw answers after `ms` milliseconds, so
+// a test can stop a run while that draw is in flight. The SSE wire shape is copied from action-translation's
 // src/test-support/fake-anthropic-api.ts (SDK 0.131): message_start, content blocks as two
 // deltas, message_delta with the stop reason and final usage, message_stop; bytes in 7-byte chunks.
 import { readFileSync } from 'node:fs';
@@ -41,7 +42,7 @@ globalThis.fetch = async function fakeFetch(input, init = {}) {
   throw new TypeError(`fake-messages-api: refusing to fetch ${method} ${url} (not a fake route; nothing is forwarded)`);
 };
 
-function messages(body) {
+async function messages(body) {
   serial++;
   if (body.stream !== true) return invalid('only streamed requests are faked');
   const blocks = body.messages?.[0]?.content;
@@ -53,6 +54,8 @@ function messages(body) {
   const target = targetDir();
   const model = String(body.model);
   const draw = Number(/\/(\d+)$/.exec(target)?.[1] ?? 0);
+  const slow = (PLAN.slow ?? []).find((r) => matches([r], model, target));
+  if (slow) await new Promise((resolve) => setTimeout(resolve, slow.ms));
   const thinks = body.thinking?.type === 'adaptive';
   const content = thinks ? [{ type: 'thinking', thinking: '', signature: `sig-${serial}` }] : [];
   let stop = 'end_turn';
