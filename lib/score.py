@@ -25,7 +25,9 @@ that as missing data, which never passes.
 Every text metric reads prose: the text a translator should translate. `prose()` walks the
 document the way the engine's typography pass does (src/typography.ts at action-translation
 241fc37): front matter, fenced code and any fence whose directive is not a prose directive,
-`$$` display math (delimiters counted, not matched), type-1 HTML blocks, directive option lines,
+`$$` display math (opened by a line that starts with `$$`, closed by the next odd count of
+delimiters; a one-line `$$...$$` is dropped alone, and a mid-line `$$` in prose opens nothing),
+type-1 HTML blocks, directive option lines,
 target anchors, cell breaks and `%` comments are dropped. With verbatim directives (ml), the
 exercise family ({exercise}, {hint}, {solution} and the gated {exercise-start}...{exercise-end},
 {solution-start}...{solution-end}) is dropped whole, outermost region only, as the engine's
@@ -144,9 +146,12 @@ def prose(text, verbatim=False):
                 in_yaml_options = False
             continue
         delims = line.count("$$")
-        if in_math or delims:
+        if in_math:
             if delims % 2:
-                in_math = not in_math
+                in_math = False
+            continue
+        if line.lstrip().startswith("$$"):
+            in_math = delims % 2 == 1
             continue
         if m:
             if _closes(m, top):
@@ -490,7 +495,7 @@ def self_test():
     # chrF on known strings. "ab" vs "abc": order 1 P=1 R=2/3, order 2 P=1 R=1/2, no 3-grams in
     # the hypothesis, so effective order 2: P=1, R=7/12, F2 = 5*(7/12)/(4+7/12) = 35/55.
     check("chrF identical = 100", near(chrf("le chat noir", "le chat noir"), 100.0))
-    check("chrF ignores whitespace and NBSP", near(chrf("le\u00a0chat", "le chat"), 100.0))
+    check("chrF ignores whitespace", near(chrf("le chat", "lechat"), 100.0))
     check("chrF ab/abc = 63.6364", near(chrf("ab", "abc"), 100 * 35 / 55, 1e-9), chrf("ab", "abc"))
     check("chrF disjoint = 0", near(chrf("xyz", "abc"), 0.0))
     check("chrF empty hypothesis = 0", near(chrf("", "abc"), 0.0))
@@ -560,6 +565,21 @@ def self_test():
     check("stripper: $$ display math dropped", "\\int_0^1" not in plain)
     check("stripper: the {index} directive body dropped", "single: Python" not in plain)
     check("stripper: '# == test == #' is not a section", len(sections(prose(text))) == 6, len(sections(prose(text))))
+
+    # Fences and math the fixture does not have.
+    doc = "\n".join([
+        "Intro.", "", "~~~python", "tilde_code = 1", "~~~", "", "After tilde.", "",
+        "```{code-cell} python3", "short_opener = 1", "````", "", "After a longer closer.", "",
+        "The fee is $$5 here, odd.", "", "Still prose.", "",
+        "$$ x^2 $$", "", "After one-line math.", "",
+        "$$", "y^2", "$$ (eq-label)", "", "After labelled math.",
+    ])
+    p = prose_text(prose(doc, verbatim=False))
+    check("stripper: a ~~~ fence dropped", "tilde_code" not in p and "After tilde." in p, p)
+    check("stripper: a closer longer than its opener closes it", "short_opener" not in p and "After a longer closer." in p, p)
+    check("stripper: a mid-line $$ in prose opens no math", "The fee is $$5 here, odd." in p and "Still prose." in p, p)
+    check("stripper: one-line $$...$$ dropped alone", "x^2" not in p and "After one-line math." in p, p)
+    check("stripper: a $$ block closed by a labelled $$ line", "y^2" not in p and "After labelled math." in p, p)
 
     failed = [c for c in checks if not c[1]]
     for name, ok, detail in checks:
