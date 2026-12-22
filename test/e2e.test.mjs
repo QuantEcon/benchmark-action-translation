@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { stringify } from 'yaml';
@@ -170,6 +170,9 @@ function setup(t) {
   copyFileSync(path.join(REPO_ROOT, 'history', 'README.md'), path.join(out, 'history', 'README.md'));
   const env = {
     ...process.env,
+    // Home is the test's directory, so the root sits under it as a maintainer's does: the
+    // report must carry neither path.
+    HOME: dir,
     NODE_OPTIONS: `--import ${STUB}`,
     ANTHROPIC_API_KEY: 'sk-ant-test-not-a-key',
     ANTHROPIC_BASE_URL: 'http://fake-anthropic.invalid',
@@ -191,7 +194,7 @@ function setup(t) {
 }
 
 test('model-eval --yes runs end to end against the fake API, writes the report and records history', { skip, timeout: 900000 }, (t) => {
-  const { out, env, args, fx } = setup(t);
+  const { dir, out, env, args, fx } = setup(t);
   const r = modelEval([...args, '--yes', '--record', '--sweep', fx.sweepRepo], env);
   const said = `${r.stdout}\n${r.stderr}`;
   assert.equal(r.status, 1, said); // 2 draws cannot PASS everything: the report holds INCONCLUSIVEs
@@ -201,7 +204,14 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
   const [dirName] = readdirOf(reports);
   assert.match(dirName, new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${C}-vs-${B}$`));
   const md = readFileSync(path.join(reports, dirName, 'REPORT.md'), 'utf8');
-  const report = JSON.parse(readFileSync(path.join(reports, dirName, 'report.json'), 'utf8'));
+  const json = readFileSync(path.join(reports, dirName, 'report.json'), 'utf8');
+  const report = JSON.parse(json);
+  // No local path: the root is <root>, home is ~ (both spellings of the temporary directory).
+  for (const text of [md, json]) {
+    for (const p of new Set([dir, realpathSync(dir)])) assert.ok(!text.includes(p), `the report holds ${p}`);
+  }
+  assert.equal(report.run.root, '<root>');
+  assert.equal(report.arms.find((a) => a.id === 'ml-x' && a.model === C).runDir, `runs/ml-x/${C}`);
   assert.equal(report.schema, 'model-eval-report/1');
   assert.match(md, new RegExp(`^# ${C} vs ${B}: model-eval`));
   for (const lang of ['ml', 'fr', 'zh-cn', 'fa']) assert.match(md, new RegExp(`^## ${lang}: (PASS|FAIL|INCONCLUSIVE)$`, 'm'));
@@ -285,7 +295,7 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
 });
 
 test('model-eval stops at the cost cap: draws in flight stopped, report marked stopped, nothing recorded', { skip, timeout: 600000 }, (t) => {
-  const { out, env, args } = setup(t);
+  const { dir, out, env, args } = setup(t);
   // Each model's second fr draw hangs for a minute: the stop must cut it short.
   env.FAKE_API_PLAN = JSON.stringify({ slow: [B, C].map((model) => ({ model, target: `fr-x/${model}/fr/x/2`, ms: 60000 })) });
   const started = Date.now();
@@ -304,7 +314,7 @@ test('model-eval stops at the cost cap: draws in flight stopped, report marked s
   // writes no summary, so the arms are missing. The second golden never launched.
   for (const id of ['fr-x', 'zh-cn-x']) for (const m of [B, C]) assert.equal(report.arms.find((a) => a.id === id && a.model === m).present, false, `${id} × ${m}`);
   for (const m of [B, C]) {
-    const cell = path.join(report.run.root, 'runs', 'fr-x', m, 'fr', 'x');
+    const cell = path.join(dir, 'root', 'runs', 'fr-x', m, 'fr', 'x');
     assert.equal(existsSync(path.join(cell, '1.exit')), true, `${m} draw 1 finished`);
     assert.equal(existsSync(path.join(cell, '2.exit')), false, `${m} draw 2 was stopped`);
   }

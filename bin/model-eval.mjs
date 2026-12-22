@@ -19,7 +19,7 @@ import { fetchGoldens } from '../lib/fetch.mjs';
 import { EngineError, loadEngine, preflight } from '../lib/engine.mjs';
 import { ASSUMPTIONS, PlanError, buildPlan, formatPlan } from '../lib/plan.mjs';
 import { evaluate, PASS } from '../lib/rules.mjs';
-import { buildReport, formatReport, historyRows, localDate, reportDirName } from '../lib/report.mjs';
+import { buildReport, formatReport, historyRows, localDate, reportDirName, scrubPaths } from '../lib/report.mjs';
 import {
   Supervisor,
   downloadLectures,
@@ -263,8 +263,9 @@ async function main() {
     generatedAt: new Date().toISOString(),
   });
   mkdirSync(reportDir, { recursive: true });
-  writeFileSync(path.join(reportDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
-  writeFileSync(path.join(reportDir, 'REPORT.md'), `${formatReport(report)}\n`);
+  const scrub = (text) => scrubPaths(text, { root, home: os.homedir() });
+  writeFileSync(path.join(reportDir, 'report.json'), scrub(`${JSON.stringify(report, null, 2)}\n`));
+  writeFileSync(path.join(reportDir, 'REPORT.md'), scrub(`${formatReport(report)}\n`));
   log(`\nReport: ${path.join(reportDir, 'REPORT.md')}`);
   for (const l of report.languages) log(`  ${l.language.padEnd(6)} ${l.verdict}`);
 
