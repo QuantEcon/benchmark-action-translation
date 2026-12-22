@@ -263,13 +263,25 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
   const before = report.run.spentUSD;
   const again = modelEval([...args, '--yes', '--record', '--sweep', fx.sweepRepo], env);
   assert.equal(again.status, 1, `${again.stdout}\n${again.stderr}`);
-  assert.match(again.stdout, /already holds runs that spent/);
+  assert.match(again.stdout, /already holds runs of this evaluation that spent/);
   const report2 = JSON.parse(readFileSync(path.join(reports, dirName, 'report.json'), 'utf8'));
   assert.equal(report2.run.spentUSD, before, 'a resume draws nothing more');
   const h = rows('ml');
   assert.equal(h.length, 4);
   assert.deepEqual(h[2].corrects, { report: h[0].report, model: h[0].model, generatedAt: h[0].generatedAt });
   assert.deepEqual(h[3].corrects?.model, C);
+
+  // A top-up of one language in the same root gets its own report directory, leaves the full
+  // run's report alone, and counts only its own directories toward its stop. --draws 3 owes the
+  // refused golden 3 + 6 = 9 draws per model, one more than it has.
+  const top = modelEval([...args, '--languages', 'ml', '--draws', '3', '--yes'], env);
+  assert.equal(top.status, 1, `${top.stdout}\n${top.stderr}`);
+  const r3 = JSON.parse(readFileSync(path.join(reports, `${dirName}-ml`, 'report.json'), 'utf8'));
+  assert.deepEqual(Object.keys(r3.verdicts), ['ml']);
+  assert.deepEqual(r3.run.followUpsRun, [{ id: 'ml-x', draws: 9 }]);
+  assert.ok(r3.run.spentUSD < report2.run.spentUSD, 'only ml-x counts');
+  const full = JSON.parse(readFileSync(path.join(reports, dirName, 'report.json'), 'utf8'));
+  assert.equal(full.generatedAt, report2.generatedAt);
 });
 
 test('model-eval stops at the cost cap: report marked stopped, nothing recorded', { skip, timeout: 600000 }, (t) => {
@@ -279,6 +291,7 @@ test('model-eval stops at the cost cap: report marked stopped, nothing recorded'
   assert.equal(r.status, 1, said);
   assert.match(r.stdout, /Not recorded: the run stopped at its cost limit/);
   const [dirName] = readdirOf(path.join(out, 'reports'));
+  assert.match(dirName, new RegExp(`-${C}-vs-${B}-fr-zh-cn$`), 'a subset run gets its own report directory');
   const report = JSON.parse(readFileSync(path.join(out, 'reports', dirName, 'report.json'), 'utf8'));
   assert.equal(report.run.stopped.reason, 'cost');
   assert.ok(Object.values(report.verdicts).every((v) => v !== 'PASS'), 'missing data never passes');

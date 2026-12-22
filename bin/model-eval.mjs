@@ -143,8 +143,14 @@ async function main() {
   const problems = preflight(engine, { languages });
   if (problems.length) throw new EngineError(`the engine is not ready for a run:\n  ${problems.join('\n  ')}`);
   mkdirSync(root, { recursive: true });
-  const already = spentUSD(root).usd;
-  if (already > 0) log(`${root} already holds runs that spent $${already.toFixed(2)}; they count toward the stop.`);
+  const models = [o.baseline, o.candidate, ...o.also];
+  // This run's directories, and only these, count toward its stop.
+  const spendDirs = () => [
+    ...goldens.flatMap((g) => models.map((m) => runDirOf(root, g.id, m))),
+    ...(listings ?? []).map((l) => sweepDirOf(root, l.repo, l.sha)),
+  ];
+  const already = spentUSD(spendDirs()).usd;
+  if (already > 0) log(`${root} already holds runs of this evaluation that spent $${already.toFixed(2)}; they count toward the stop.`);
 
   log('Fetching and verifying the goldens…');
   const goldensDir = path.join(root, 'goldens');
@@ -157,6 +163,7 @@ async function main() {
   const sup = new Supervisor({
     engine,
     root,
+    spendDirs,
     capUSD: plan.capUSD,
     pollMs: Number(process.env.MODEL_EVAL_POLL_MS) || 15000,
     log,
@@ -224,7 +231,6 @@ async function main() {
     }
   }
   log('Scoring…');
-  const models = [o.baseline, o.candidate, ...o.also];
   const arms = {};
   for (const g of goldens) {
     arms[g.id] = Object.fromEntries(models.map((m) => [m, readArm(runDirOf(root, g.id, m))]));
@@ -241,7 +247,8 @@ async function main() {
     sweep: sweep ? { language: sweep.language, lectures: sweep.rows } : null,
   });
   const date = localDate();
-  const dirName = reportDirName(date, o.baseline, o.candidate);
+  const subset = languages.length < Object.keys(manifest.languages).length ? languages : null;
+  const dirName = reportDirName(date, o.baseline, o.candidate, subset);
   const reportDir = path.join(out, 'reports', dirName);
   const reportPath = `reports/${dirName}/report.json`;
   const report = buildReport({
@@ -250,7 +257,7 @@ async function main() {
     arms,
     engine,
     plan,
-    run: { root, spentUSD: spentUSD(root).usd, stopped: sup.stopped, followUpsRun },
+    run: { root, spentUSD: spentUSD(spendDirs()).usd, stopped: sup.stopped, followUpsRun },
     sweep: sweep ? sweep.report : null,
     date,
     generatedAt: new Date().toISOString(),
