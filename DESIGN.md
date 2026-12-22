@@ -12,7 +12,8 @@ The design came out of the 5.5 evaluation work in action-translation:
 Keep it lean:
 - one command, one scorer, one rules module;
 - deterministic gates only, with no LLM judge;
-- a standard run costs about $36.
+- a standard run costs about $36 (it plans at about $44 against Sonnet 5.6 with the engine's
+  prices; see Deviations).
 
 ## The command
 
@@ -257,16 +258,26 @@ right:
   always thinks, not 64K.
 - **An unpriced model** is listed as UNPRICED in the plan, and `--yes` refuses it, because the
   cost stop cannot work without a price.
+- **Cache writes.** The design priced one cache write per golden × model. rate-check starts a
+  cell's draws 6 at a time (`--parallel 6`), and none of a batch finds the cache warm, so the
+  plan prices every draw of a cell's first batch as a write: all 6 at the default draws. A
+  follow-up's batch and the sweep's first batch are priced the same way. The stop is 1.5× the
+  plan, so a low plan is the worse error.
 
-With the design's prices, the planner gives the design's figures. A test pins them: $35.70 at 6
-draws, $24, $47 and $70 at 4, 8 and 12, +$47 for Opus 5.5, and $149 worst case. With the
-engine's prices at `241fc37`:
+With the design's prices and one write per cell, the planner gives the design's figures. A test
+pins them: $35.70 at 6 draws, $24, $47 and $70 at 4, 8 and 12, +$47 for Opus 5.5, and $149
+worst case. With the engine's prices at `241fc37` and the first batch writing:
 
 | Run (6 draws) | Plan | Stop (1.5×) | Worst case |
 |---|---|---|---|
-| Sonnet 5 against Sonnet 5.5 | $35.57 | $53.36 | $149.37 |
-| Sonnet 5 against Sonnet 5.6 | $37.73 (ml 14.05, fr 10.81, fa 7.29, zh-cn 5.57) | $56.60 | $218.49 |
-| The same, `--also claude-opus-5-6` | $84.58 | $126.88 | $508.33 |
+| Sonnet 5 against Sonnet 5.5 | $41.56 | $62.35 | $149.37 |
+| Sonnet 5 against Sonnet 5.6 | $43.72 (ml 16.25, fr 12.97, fa 8.18, zh-cn 6.32) | $65.59 | $218.49 |
+| The same, `--also claude-opus-5-6` | $97.92 | $146.88 | $508.33 |
+
+**The stop can overshoot.** It is checked every 15 s, before each launch and while children
+run, against reports that exist: a draw in flight counts only once it finishes, and a draw the
+stop kills is billed but never counted. The overshoot is at most about one batch of the deciding
+pair at its cap price: 12 drafts at up to ~$1.30 (a 128K-token draft at $10 per M), roughly $16.
 
 ### The non-inferiority bound: Welch–Satterthwaite
 
@@ -288,22 +299,36 @@ beside the engine's helpers, which are copied unchanged.
 ### What the rules can decide at the default draws
 
 - **One golden is underpowered.** An exactly equal candidate passes a one-golden metric at 6
-  draws about 47% of the time. The bound sits about t(10)·√(2/6) ≈ 1.05 margins above D. ml's
-  chrF gates only on its hand golden, so at the default ml is likely INCONCLUSIVE, and its
-  edition stays on the old model until the editor reviews. Passing ~80% of the time takes 14
-  draws. Metrics with 5–6 goldens pass ~99%.
+  draws about 47% of the time. The bound sits about t(10)·√(2/6) ≈ 1.05 margins above D. It
+  also FAILs about 8% of the time, because the point estimate alone decides a FAIL. ml's chrF
+  gates only on its hand golden, so at the default ml is likely INCONCLUSIVE, and its edition
+  stays on the old model until the editor reviews. Passing ~80% of the time takes 14 draws.
+  Metrics with 5–6 goldens pass ~99%.
   - `--plan` prints this power for each gating metric and flags any below 80%.
   - The rule is unchanged. An ml-only top-up is the remedy: rerun with `--languages ml
-    --draws 14` in the same root. It plans at $32.21 for ml, $18 more than the 6 draws already
-    paid for ($14.05), and it writes its own report directory.
-- **Structure with no failures.** When neither arm has a structural failure, the
-  Mantel–Haenszel variance is zero and gives no bound. The rule then falls back to the
-  candidate's pooled one-sided Wilson upper bound, since the risk difference cannot exceed the
-  candidate's own rate.
-  - A clean run therefore needs 39 candidate drafts to PASS.
+    --draws 14` in the same root. It plans at $34.41 for ml against $16.25 at 6 draws, and it
+    writes its own report directory.
+- **A false PASS is possible, and its rate is known.** The bound treats the margin as known,
+  but the margin is estimated from the same run's baseline drafts, and that sampling error is
+  not in the bound. A candidate exactly one margin worse therefore PASSes more often than the
+  nominal 5%. Simulated (20,000 runs each, normal scores, margin estimated from the data), it
+  PASSes about 7.1% of the time at 6 goldens × 6 draws, 3.9% at 1 × 6 and 5.0% at 1 × 14. An
+  equal candidate at 1 × 6 PASSes 45%, FAILs 8% and is INCONCLUSIVE 47% of the time. This is a
+  known property, not corrected: widening the bound for the margin's error would cost power
+  where power is already short, on ml.
+- **Structure: the bound is monotone.** The estimate is the Mantel–Haenszel risk difference,
+  and the bound is the larger of its one-sided bound and Newcombe's hybrid score bound on the
+  pooled counts. MH's Wald variance is too tight at low counts, and zero with no failures. Alone
+  it let a run with failures bound below a clean run of its size: ml alone at 36 v 36 was
+  INCONCLUSIVE clean but PASSed with one failure in each arm, and 3/108 against 0/108 PASSed at
+  5.4 points, where Newcombe gives 6.75.
+  - With no failure in either arm, Newcombe's bound is the candidate's one-sided Wilson bound,
+    and it grows with the candidate's failures. A test pins that.
+  - A clean run needs 39 candidate drafts to PASS.
   - The standard run has 108, which bounds a clean run at 2.4 points.
-  - A single-language run at 6 draws has 36 (ml) or 18 (zh-cn, fa), and cannot PASS structure.
-    `--plan` says so.
+  - A single-language run at 6 draws has 36 drafts (ml) or 18 (zh-cn, fa). It can PASS
+    structure only when the baseline fails clearly more often than the candidate. A clean run,
+    or one where both fail alike, is INCONCLUSIVE. `--plan` says so.
 
 ### Rules the design left open
 
@@ -348,8 +373,10 @@ beside the engine's helpers, which are copied unchanged.
   directory's earlier draw count, so a resume never asks rate-check to shrink.
 - **The cost stop** sums `costUSD` over this run's own golden × model and sweep directories,
   earlier runs' draws in them included. Spend on other languages in the same root does not count.
-  A draw in flight counts only once it finishes. The stop SIGTERMs the rate-checks, which stop
-  their CLIs and leave those draws unfinished.
+  A draw in flight counts only once it finishes (see Cost, above, for the overshoot). The stop
+  SIGTERMs the rate-checks, which stop their CLIs and leave those draws unfinished. SIGINT,
+  SIGTERM and SIGHUP to model-eval are passed on the same way, since the rate-checks are
+  detached.
 - **Exit codes and what is written:**
   - **0:** every language PASS.
   - **1:** any FAIL or INCONCLUSIVE, or the cost stop. Each writes a report.
@@ -358,6 +385,9 @@ beside the engine's helpers, which are copied unchanged.
 - **The report directory** is `reports/<date>-<candidate>-vs-<baseline>/`. A run over only some
   of the manifest's languages appends them (`…-ml`), so a top-up does not overwrite the full
   run's report.
+- **No local path in a report.** Reports are committed to a public repository. The written
+  report names the run's root as `<root>` and the home directory as `~`, and arms' run
+  directories are relative to the root.
 - **`--record`:**
   - It does not record a run stopped at its cost limit.
   - Recording the same report again appends fresh rows that carry `corrects`, naming the rows
@@ -374,6 +404,9 @@ beside the engine's helpers, which are copied unchanged.
   - the gold's own `keepEnglishShare`.
 - **ml lints** are summarised as the `fail` and `warn` lists, counts per lint, `lintTotal`,
   `headingsIdentical` and `commaSpliceRate`. `lintTotal` is reported, never gating.
+- **Display math** opens only on a line that starts with `$$`, and an odd count of `$$` closes
+  it. A one-line `$$…$$` is dropped alone, and a mid-line `$$` in prose opens nothing. Counting
+  `$$` anywhere let one such prose line drop the rest of the document. No golden has one.
 - **The stripper** also drops raw HTML `script`, `pre`, `style` and `textarea` blocks, `(label)=`
   targets, `+++` and `%` lines. It keeps the bodies of prose directives such as `{note}`, and
   keeps headings for chrF, but not for keep-English.
@@ -384,3 +417,14 @@ beside the engine's helpers, which are copied unchanged.
   back to one whole-document window.
 - **The ml punctuation exception** covers full stops, colons, and a comma after ഉം (and the
   ു + ം spelling).
+
+### Known limits of the metrics
+
+- **Adoption's context fallback.** A site is looked up with up to 2 tokens of context, then 1,
+  then 0. At 0 a short fragment can match anywhere in the section, so a draft that keeps the
+  headings and little else can still score some gold-form sites. A draft that drops its prose
+  loses on chrF and on the structure rule, but adoption alone does not catch it.
+- **The sweep's Fisher test compares unlike populations.** The candidate's count covers its one
+  draw on every lecture plus the follow-ups, and the baseline's only the follow-up lectures,
+  which were chosen because the candidate refused there. The repeat-refusal rule carries the
+  weight; read the sweep's pooled p as a rough guide only.

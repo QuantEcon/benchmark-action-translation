@@ -64,8 +64,8 @@ The `/model-upgrade` skill in action-translation walks through these steps:
    - It scores the drafts with deterministic metrics only. There is no LLM judge.
    - It applies per-language rules, writes `reports/<date>-<candidate>-vs-<baseline>/`, and
      appends `history/<lang>.jsonl`.
-   - A standard run costs about $36 (Sonnet 5 against Sonnet 5.5) to $38 (against Sonnet 5.6),
-     or about $85 with Opus 5.5 or 5.6 as a third model. `--plan` prints the estimate before anything
+   - A standard run plans at about $42 (Sonnet 5 against Sonnet 5.5) to $44 (against Sonnet
+     5.6), or about $98 with Opus 5.5 or 5.6 as a third model. `--plan` prints the estimate before anything
      is spent, and the run stops at 1.5× it.
 3. **Decide per language.** On PASS, the edition follows the new default. On FAIL or
    INCONCLUSIVE, the edition keeps the old model (`claude-model:` in its workflows) until its
