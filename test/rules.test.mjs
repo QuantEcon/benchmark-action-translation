@@ -6,6 +6,7 @@ import {
   INFO,
   PASS,
   armProblems,
+  cleanStructure,
   equalPassPower,
   evaluate,
   gatingPlan,
@@ -322,6 +323,20 @@ test('evaluate: sweep refusals apply to their language', () => {
   assert.equal(gap.comparisons[0].sweep.outcome, PASS);
   assert.equal(gap.verdict, INCONCLUSIVE);
   assert.deepEqual(gap.comparisons[0].missing, [`sweep repo/z.md × ${C}: no valid draw`]);
+});
+
+test('cleanStructure: a clean run needs 39 candidate drafts to bound structure below 6.5 points', () => {
+  const c = cleanStructure(36);
+  assert.equal(c.needed, 39);
+  assert.ok(c.bound > 0.065);
+  assert.ok(cleanStructure(39).bound < 0.065);
+  assert.ok(cleanStructure(108).bound < 0.025);
+  // It is the bound structureCheck falls back to when neither arm has a structural failure.
+  const clean = { present: true, draws: 6, valid: 6, ok: 6, refusals: 0, structural: 0, infra: 0, attempts: 6 };
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ id: `g${i}`, candidate: clean, baseline: clean }));
+  assert.equal(structureCheck(rows(6)).outcome, INCONCLUSIVE);
+  assert.equal(structureCheck(rows(7)).outcome, PASS);
+  assert.equal(structureCheck(rows(7)).bound, cleanStructure(42).bound);
 });
 
 test('equalPassPower: one golden at 6 draws is a coin toss; six goldens are not', () => {

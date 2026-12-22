@@ -61,6 +61,9 @@ test('model-eval --plan on the real manifest exits 0 and lists every golden × m
   assert.match(r.stdout, /always thinks: \+2,000 thinking tokens a draft \(UNMEASURED\)/);
   assert.match(r.stdout, /sweep\s+not planned/);
   assert.match(r.stdout, /power: chrF gates on 1 golden; an equal candidate passes ~47%/);
+  assert.match(r.stdout, /structure\s+108 candidate drafts: with no structural failure the bound is 2\.4 pts \(margin 6\.5\)\n/);
+  const one = cli(['--engine', STUB, '--baseline', 'claude-sonnet-5', '--candidate', 'claude-sonnet-5-5', '--languages', 'ml', '--plan']);
+  assert.match(one.stdout, /36 candidate drafts: .* 7\.0 pts .*too few to PASS; a clean run needs 39/);
 });
 
 test('model-eval refuses bad usage with exit 2, and --yes without a key', () => {
