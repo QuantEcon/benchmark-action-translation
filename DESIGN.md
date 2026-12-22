@@ -278,6 +278,8 @@ worst case. With the engine's prices at `241fc37` and the first batch writing:
 run, against reports that exist: a draw in flight counts only once it finishes, and a draw the
 stop kills is billed but never counted. The overshoot is at most about one batch of the deciding
 pair at its cap price: 12 drafts at up to ~$1.30 (a 128K-token draft at $10 per M), roughly $16.
+That figure is for two Sonnets. With `--also` an Opus ($20 per M output) in flight, the overshoot
+is larger.
 
 ### The non-inferiority bound: Welch–Satterthwaite
 
@@ -329,6 +331,11 @@ beside the engine's helpers, which are copied unchanged.
   - A single-language run at 6 draws has 36 drafts (ml) or 18 (zh-cn, fa). It can PASS
     structure only when the baseline fails clearly more often than the candidate. A clean run,
     or one where both fail alike, is INCONCLUSIVE. `--plan` says so.
+  - Newcombe works on counts pooled over every golden, so failures that both arms share widen
+    the bound too: on 18 goldens × 6 draws with equal arms, one golden that both fail 6 of 6
+    still PASSes (5.5 points), two such goldens read INCONCLUSIVE (7.2). Structure is pooled,
+    so that INCONCLUSIVE reaches every language. This errs toward INCONCLUSIVE, as missing data
+    does. A stratified score interval (Miettinen–Nurminen) would avoid it; it is not built.
 
 ### Rules the design left open
 
