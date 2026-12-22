@@ -9,15 +9,16 @@
 //
 // --plan spends nothing and needs no key. --yes draws (billed: it needs ANTHROPIC_API_KEY and a
 // maintainer's go-ahead), scores, applies the rules and writes reports/<date>-<cand>-vs-<base>/.
-// Exit 0 = every language PASS; 1 = a FAIL or INCONCLUSIVE (or the cost stop); 2 = usage or
-// setup; 130 = interrupted (no report: rerun to resume).
+// Exit 0 = every language PASS; 1 = a FAIL or INCONCLUSIVE (or the cost stop, which a draw
+// report with no cost also trips); 2 = usage or setup; 130 = interrupted (no report: rerun to
+// resume).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MANIFEST, REPO_ROOT, goldensOf, loadManifest } from '../lib/manifest.mjs';
 import { fetchGoldens } from '../lib/fetch.mjs';
 import { EngineError, loadEngine, preflight } from '../lib/engine.mjs';
-import { ASSUMPTIONS, PlanError, buildPlan, formatPlan } from '../lib/plan.mjs';
+import { ASSUMPTIONS, PlanError, billedRunProblems, buildPlan, formatPlan } from '../lib/plan.mjs';
 import { evaluate, PASS } from '../lib/rules.mjs';
 import { buildReport, formatReport, historyRows, localDate, reportDirName, scrubPaths } from '../lib/report.mjs';
 import {
@@ -86,7 +87,9 @@ function parseArgs(argv) {
   for (const k of ['engine', 'baseline', 'candidate']) if (!o[k]) throw new UsageError(`--${k} is required`);
   if (Boolean(o.plan) === Boolean(o.yes)) throw new UsageError('give exactly one of --plan and --yes');
   if (!Number.isInteger(o.draws) || o.draws < 2) throw new UsageError('--draws must be a whole number, at least 2');
-  if (o.maxCost !== null && !(o.maxCost > 0)) throw new UsageError('--max-cost must be a positive number of dollars');
+  if (o.maxCost !== null && !(Number.isFinite(o.maxCost) && o.maxCost > 0)) {
+    throw new UsageError('--max-cost must be a finite, positive number of dollars');
+  }
   const models = [o.baseline, o.candidate, ...o.also];
   if (new Set(models).size !== models.length) throw new UsageError('the baseline, the candidate and --also models must all differ');
   if (o.record && o.plan) throw new UsageError('--record goes with --yes');
@@ -139,7 +142,10 @@ async function main() {
   // ── --yes ────────────────────────────────────────────────────────────────────
   log('');
   if (!process.env.ANTHROPIC_API_KEY) throw new UsageError('--yes needs ANTHROPIC_API_KEY (billed calls); --plan needs none');
-  if (plan.unpriced.length) throw new UsageError(`the engine has no price for ${plan.unpriced.join(', ')}: the cost stop cannot work, so the run is refused`);
+  const unrunnable = billedRunProblems(plan);
+  if (unrunnable.length) {
+    throw new UsageError(`the cost stop cannot work, so the run is refused:\n  ${unrunnable.join('\n  ')}`);
+  }
   const problems = preflight(engine, { languages });
   if (problems.length) throw new EngineError(`the engine is not ready for a run:\n  ${problems.join('\n  ')}`);
   mkdirSync(root, { recursive: true });
@@ -149,8 +155,11 @@ async function main() {
     ...goldens.flatMap((g) => models.map((m) => runDirOf(root, g.id, m))),
     ...(listings ?? []).map((l) => sweepDirOf(root, l.repo, l.sha)),
   ];
-  const already = spentUSD(spendDirs()).usd;
-  if (already > 0) log(`${root} already holds runs of this evaluation that spent $${already.toFixed(2)}; they count toward the stop.`);
+  const already = spentUSD(spendDirs());
+  if (already.unpriced) {
+    throw new UsageError(`${root} holds ${already.unpriced} draw report(s) of this evaluation with no costUSD, which the cost stop cannot count; move those runs aside or choose another --root`);
+  }
+  if (already.usd > 0) log(`${root} already holds runs of this evaluation that spent $${already.usd.toFixed(2)}; they count toward the stop.`);
 
   log('Fetching and verifying the goldens…');
   const goldensDir = path.join(root, 'goldens');
@@ -222,13 +231,17 @@ async function main() {
     return 2;
   }
 
-  // Follow-ups, this run's or an earlier one's: goldens whose deciding pair ran past --draws.
+  // Goldens whose deciding pair holds more than --draws. Where the candidate refused, that is a
+  // follow-up, this run's or an earlier one's. Otherwise the draws come from an earlier, larger run
+  // in this root (rate-check resumes a cell and never shrinks it), and are named apart. Either way
+  // the rules read every draw a cell holds, and the arms table gives each cell's count.
+  const extraDraws = [];
   for (const g of goldens) {
     const cand = readArm(runDirOf(root, g.id, o.candidate));
     const base = readArm(runDirOf(root, g.id, o.baseline));
-    if (cand.present && base.present && Math.min(cand.draws, base.draws) > o.draws) {
-      followUpsRun.push({ id: g.id, draws: Math.min(cand.draws, base.draws) });
-    }
+    if (!(cand.present && base.present)) continue;
+    const n = Math.min(cand.draws, base.draws);
+    if (n > o.draws) (cand.refusals > 0 ? followUpsRun : extraDraws).push({ id: g.id, draws: n });
   }
   log('Scoring…');
   const arms = {};
@@ -257,13 +270,14 @@ async function main() {
     arms,
     engine,
     plan,
-    run: { root, spentUSD: spentUSD(spendDirs()).usd, stopped: sup.stopped, followUpsRun },
+    run: { root, spentUSD: spentUSD(spendDirs()).usd, stopped: sup.stopped, followUpsRun, extraDraws },
     sweep: sweep ? sweep.report : null,
     date,
     generatedAt: new Date().toISOString(),
+    home: os.homedir(),
   });
   mkdirSync(reportDir, { recursive: true });
-  const scrub = (text) => scrubPaths(text, { root, home: os.homedir() });
+  const scrub = (text) => scrubPaths(text, { root, home: os.homedir(), engine: engine.dir });
   writeFileSync(path.join(reportDir, 'report.json'), scrub(`${JSON.stringify(report, null, 2)}\n`));
   writeFileSync(path.join(reportDir, 'REPORT.md'), scrub(`${formatReport(report)}\n`));
   log(`\nReport: ${path.join(reportDir, 'REPORT.md')}`);
@@ -271,7 +285,8 @@ async function main() {
 
   if (o.record) {
     if (sup.stopped) {
-      log('Not recorded: the run stopped at its cost limit, so its numbers are partial (history holds complete evaluations).');
+      const why = sup.stopped.reason === 'cost' ? 'at its cost limit' : `early (${sup.stopped.detail})`;
+      log(`Not recorded: the run stopped ${why}, so its numbers are partial (history holds complete evaluations).`);
     } else {
       const histDir = path.join(out, 'history');
       mkdirSync(histDir, { recursive: true });

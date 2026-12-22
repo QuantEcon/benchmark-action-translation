@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { REPO_ROOT, goldensOf, loadManifest } from '../lib/manifest.mjs';
-import { ASSUMPTIONS, buildPlan, draftEstimate, formatPlan } from '../lib/plan.mjs';
+import { ASSUMPTIONS, PlanError, billedRunProblems, buildPlan, cellUSD, draftEstimate, formatPlan } from '../lib/plan.mjs';
 import { loadEngine } from '../lib/engine.mjs';
 
 const BIN = path.join(REPO_ROOT, 'bin', 'model-eval.mjs');
@@ -45,6 +45,24 @@ test('the plan prices every draw of a cell first batch (rate-check --parallel 6)
   assert.ok(Math.abs(row(plan(8)).usd - (6 * w.usd + 2 * r.usd)) < 1e-12, 'draws 7 and 8 read');
 });
 
+test('a sweep follow-up is priced as a golden follow-up is: its first batch writes, the draws after it read', async () => {
+  const engine = await loadEngine(STUB);
+  const a = { ...ASSUMPTIONS, parallel: 2 }; // fewer than the 6 follow-up draws, so the two differ
+  const B = 'claude-sonnet-5';
+  const C = 'claude-sonnet-5-5';
+  const sweep = [{ repo: 'o/r', sha: 'a'.repeat(40), lectures: [{ path: 'lectures/l.md', bytes: 10000 }], skipped: [] }];
+  const plan = buildPlan({ engine, goldens, baseline: B, candidate: C, draws: 6, sweep, a });
+  const w = draftEstimate(engine, B, 'zh-cn', 10000, { write: true, a });
+  const r = draftEstimate(engine, B, 'zh-cn', 10000, { a });
+  assert.ok(Math.abs(cellUSD(engine, B, 'zh-cn', 10000, 6, { a }) - (2 * w.usd + 4 * r.usd)) < 1e-12);
+  const expected = cellUSD(engine, B, 'zh-cn', 10000, 6, { a }) + cellUSD(engine, C, 'zh-cn', 10000, 6, { a });
+  assert.ok(Math.abs(plan.sweep.followUpUSD.min - expected) < 1e-12, `${plan.sweep.followUpUSD.min} against ${expected}`);
+  const g = goldens.find((x) => x.language === 'zh-cn');
+  const goldenFollowUp = plan.languages.find((l) => l.language === 'zh-cn').followUpUSD.find((f) => f.id === g.id).usd;
+  const sameRule = cellUSD(engine, B, 'zh-cn', g.source.bytes, 6, { a }) + cellUSD(engine, C, 'zh-cn', g.source.bytes, 6, { a });
+  assert.ok(Math.abs(goldenFollowUp - sameRule) < 1e-12);
+});
+
 test('an always-thinking model gets the unmeasured thinking allowance; an unknown model is unpriced', async () => {
   const engine = await loadEngine(STUB);
   const opus = draftEstimate(engine, 'claude-opus-5-5', 'fr', 10000);
@@ -57,6 +75,70 @@ test('an always-thinking model gets the unmeasured thinking allowance; an unknow
   assert.equal(plan.totalUSD, null);
   assert.match(formatPlan(plan), /UNPRICED\s+claude-unknown-9/);
   assert.throws(() => draftEstimate(engine, 'claude-sonnet-5', 'xx', 100), /no cost assumption for language xx/);
+});
+
+test('a price field that is missing, not a number or negative leaves the model unpriced: no NaN estimate, no NaN stop', async () => {
+  const stub = await loadEngine(STUB);
+  const C = 'claude-sonnet-5-5';
+  const broken = (fields) => ({ ...stub, priceFor: (m) => (m === C ? { ...stub.priceFor(m), ...fields } : stub.priceFor(m)) });
+  const cases = [
+    [{ cacheWrite5m: undefined }, /^claude-sonnet-5-5: the engine's price has no usable cacheWrite5m \(missing\)$/],
+    [{ out: '10' }, /out \("10"\)/],
+    [{ cacheRead: NaN, in: -1 }, /in \(-1\), cacheRead \(NaN\)/],
+  ];
+  for (const [fields, named] of cases) {
+    const plan = buildPlan({ engine: broken(fields), goldens, baseline: 'claude-sonnet-5', candidate: C, draws: 6 });
+    assert.deepEqual(plan.unpriced, [C]);
+    assert.equal(plan.totalUSD, null);
+    assert.equal(plan.worstUSD, null);
+    assert.equal(plan.capUSD, null);
+    assert.ok(plan.rows.every((r) => r.usd === null || Number.isFinite(r.usd)), 'no NaN in the rows');
+    const problems = billedRunProblems(plan);
+    assert.match(problems[0], named);
+    assert.match(problems.at(-1), /^the cost stop is unset, not a finite, positive amount/);
+    assert.doesNotMatch(formatPlan(plan).replace(/NO USABLE PRICE: .*$/m, ''), /NaN/, 'no NaN figure (the problem may name one)');
+  }
+  // --max-cost gives the stop, but a model with no usable price is still refused.
+  const capped = buildPlan({ engine: broken({ cacheWrite5m: undefined }), goldens, baseline: 'claude-sonnet-5', candidate: C, draws: 6, maxCost: 50 });
+  assert.deepEqual(billedRunProblems(capped).length, 1);
+  const fine = buildPlan({ engine: stub, goldens, baseline: 'claude-sonnet-5', candidate: C, draws: 6 });
+  assert.deepEqual(billedRunProblems(fine), []);
+  assert.deepEqual(billedRunProblems({ ...fine, capUSD: NaN }), ['the cost stop is NaN, not a finite, positive amount, so it could never fire']);
+  for (const maxCost of [NaN, Infinity, 0, -5]) {
+    assert.throws(() => buildPlan({ engine: stub, goldens, baseline: 'claude-sonnet-5', candidate: C, draws: 6, maxCost }), PlanError, String(maxCost));
+  }
+});
+
+test('model-eval refuses --yes when a price field is unusable, and says which; the plan prints no NaN', (t) => {
+  // A copy of the stub engine whose Sonnet price has lost cacheWrite5m, as a renamed field would.
+  const dir = mkdtempSync(path.join(tmpdir(), 'model-eval-price-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const engine = path.join(dir, 'engine');
+  cpSync(STUB, engine, { recursive: true });
+  const pricing = path.join(engine, 'dist', 'model-pricing.js');
+  const text = readFileSync(pricing, 'utf8');
+  writeFileSync(pricing, text.replace('cacheWrite5m: 2.5, ', ''));
+  assert.notEqual(readFileSync(pricing, 'utf8'), text, 'the stub price was changed');
+  const base = ['--engine', engine, '--baseline', 'claude-sonnet-5', '--candidate', 'claude-opus-5-5', '--languages', 'fr'];
+  const plan = cli([...base, '--plan']);
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.doesNotMatch(plan.stdout, /NaN/);
+  assert.match(plan.stdout, /claude-sonnet-5\s+NO USABLE PRICE: the engine's price has no usable cacheWrite5m \(missing\)/);
+  assert.match(plan.stdout, /stop\s+the run stops at UNPRICED/);
+  const yes = cli([...base, '--yes', '--root', path.join(dir, 'root')], { ANTHROPIC_API_KEY: 'sk-ant-test-not-a-key' });
+  assert.equal(yes.status, 2, yes.stderr);
+  assert.match(yes.stderr, /the cost stop cannot work, so the run is refused/);
+  assert.match(yes.stderr, /claude-sonnet-5: the engine's price has no usable cacheWrite5m \(missing\)/);
+});
+
+test('model-eval refuses a --max-cost that is not a finite, positive amount', () => {
+  const base = ['--engine', STUB, '--baseline', 'claude-sonnet-5', '--candidate', 'claude-sonnet-5-5', '--languages', 'fr', '--plan'];
+  for (const v of ['Infinity', '1e999', 'NaN', '0', '-3', 'ten']) {
+    const r = cli([...base, '--max-cost', v]);
+    assert.equal(r.status, 2, `${v}: ${r.stdout}`);
+    assert.match(r.stderr, /--max-cost must be a finite, positive number of dollars/, v);
+  }
+  assert.match(cli([...base, '--max-cost', '12.5']).stdout, /stop\s+the run stops at \$12\.50 \(--max-cost\)/);
 });
 
 test('model-eval --plan on the real manifest exits 0 and lists every golden × model', () => {
