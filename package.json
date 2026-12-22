@@ -11,7 +11,9 @@
   "scripts": {
     "fetch": "node bin/fetch-goldens.mjs",
     "check": "node bin/fetch-goldens.mjs --check",
+    "eval": "node bin/model-eval.mjs",
     "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/e2e.test.mjs",
     "self-test": "python3 -I lib/score.py --self-test"
   },
   "dependencies": {
