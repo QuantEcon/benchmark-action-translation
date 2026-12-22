@@ -116,7 +116,9 @@ async function main() {
 
   let listings = null;
   if (o.sweep) {
-    if (!manifest.languages[ASSUMPTIONS.sweepLanguage]) throw new UsageError(`--sweep runs in ${ASSUMPTIONS.sweepLanguage}, which the manifest does not have`);
+    if (!languages.includes(ASSUMPTIONS.sweepLanguage)) {
+      throw new UsageError(`--sweep runs in ${ASSUMPTIONS.sweepLanguage} and counts toward its verdict, so --languages must include ${ASSUMPTIONS.sweepLanguage}`);
+    }
     log(`Listing ${o.sweep.length} source repositor${o.sweep.length === 1 ? 'y' : 'ies'} on GitHub for the sweep…`);
     listings = await Promise.all(o.sweep.map((r) => listLectures(sweepRepo(r))));
   }
@@ -192,7 +194,6 @@ async function main() {
       if (cand.draws >= target && base.present && base.draws >= target && !cand.notRun && !base.notRun) continue;
       log(`Follow-up: ${o.candidate} refused on ${g.id}; drawing both models to ${target}.`);
       await sup.batch([job(g, o.baseline, target), job(g, o.candidate, target)]);
-      followUpsRun.push({ id: g.id, draws: target });
     }
     if (o.also.length && !sup.stopped) {
       log(`Drawing --also (${o.also.join(', ')})…`);
@@ -214,6 +215,14 @@ async function main() {
     return 2;
   }
 
+  // Follow-ups, this run's or an earlier one's: goldens whose deciding pair ran past --draws.
+  for (const g of goldens) {
+    const cand = readArm(runDirOf(root, g.id, o.candidate));
+    const base = readArm(runDirOf(root, g.id, o.baseline));
+    if (cand.present && base.present && Math.min(cand.draws, base.draws) > o.draws) {
+      followUpsRun.push({ id: g.id, draws: Math.min(cand.draws, base.draws) });
+    }
+  }
   log('Scoring…');
   const models = [o.baseline, o.candidate, ...o.also];
   const arms = {};
@@ -314,6 +323,7 @@ async function runSweep({ listings, sup, root, manifest, o, log }) {
         id: `${listing.repo}/${l.name}`,
         candidate: mergeArms(first, fuCand),
         baseline: fuBase.present ? fuBase : undefined,
+        // No refusal owes nothing; a refusal is followed up once both models ran their draws.
         followedUp: !(first.present && first.refusals > 0) || (ran(fuCand) && ran(fuBase)),
       });
     }
@@ -322,7 +332,7 @@ async function runSweep({ listings, sup, root, manifest, o, log }) {
   return {
     language,
     rows,
-    report: { language, repos, lectures: rows.map((r) => ({ id: r.id, candidate: brief(r.candidate), baseline: brief(r.baseline), followedUp: r.followedUp })) },
+    report: { language, repos, lectures: rows.map((r) => ({ id: r.id, candidate: brief(r.candidate), baseline: brief(r.baseline), followUpOwed: !r.followedUp })) },
   };
 }
 

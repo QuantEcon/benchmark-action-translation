@@ -70,6 +70,9 @@ test('model-eval refuses bad usage with exit 2, and --yes without a key', () => 
   assert.equal(cli([...base, '--plan', '--languages', 'xx']).status, 2);
   assert.equal(cli([...base, '--plan', '--root', path.join(REPO_ROOT, '.eval')]).status, 2);
   assert.equal(cli(['--engine', STUB, '--baseline', 'claude-sonnet-5', '--candidate', 'claude-sonnet-5', '--plan']).status, 2);
+  const sweep = cli([...base, '--plan', '--languages', 'ml', '--sweep', 'lecture-python-programming']);
+  assert.equal(sweep.status, 2); // before any request to GitHub
+  assert.match(sweep.stderr, /--languages must include zh-cn/);
   const dir = mkdtempSync(path.join(tmpdir(), 'model-eval-'));
   try {
     const r = cli([...base, '--yes', '--root', dir], { ANTHROPIC_API_KEY: '' });

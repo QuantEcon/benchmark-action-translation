@@ -315,6 +315,13 @@ test('evaluate: sweep refusals apply to their language', () => {
   const cmp = r.languages[0].comparisons[0];
   assert.equal(cmp.sweep.outcome, INCONCLUSIVE);
   assert.match(cmp.sweep.reason, /repo\/x\.md/);
+
+  // A sweep lecture the candidate never drew is missing data, not a clean lecture.
+  sweep.lectures = [{ id: 'repo/z.md', candidate: { present: false }, baseline: undefined, followedUp: true }];
+  const gap = evaluate({ goldens, baseline: B, candidate: C, draws: 6, arms, sweep }).languages[0];
+  assert.equal(gap.comparisons[0].sweep.outcome, PASS);
+  assert.equal(gap.verdict, INCONCLUSIVE);
+  assert.deepEqual(gap.comparisons[0].missing, [`sweep repo/z.md × ${C}: no valid draw`]);
 });
 
 test('equalPassPower: one golden at 6 draws is a coin toss; six goldens are not', () => {
