@@ -137,6 +137,8 @@ test('model-eval refuses a --max-cost that is not a finite, positive amount', ()
     const r = cli([...base, '--max-cost', v]);
     assert.equal(r.status, 2, `${v}: ${r.stdout}`);
     assert.match(r.stderr, /--max-cost must be a finite, positive number of dollars/, v);
+    assert.match(r.stderr, /usage: model-eval\.mjs/, `${v}: refused as usage, before the engine loads`);
+    assert.doesNotMatch(r.stdout, /model-eval plan/, `${v}: no plan printed`);
   }
   assert.match(cli([...base, '--max-cost', '12.5']).stdout, /stop\s+the run stops at \$12\.50 \(--max-cost\)/);
 });
