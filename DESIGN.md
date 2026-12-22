@@ -1,7 +1,9 @@
-# model-eval — design (not built yet)
+# model-eval — design
 
-Status 2026-10-20: designed, not built. The goldens and `bin/fetch-goldens.mjs` exist. This
-document is what the build follows.
+Status 2026-12-22: built to this design and tested offline, including end to end through the
+engine against a fake API; no billed run yet. Where the engine had moved on since 2026-10-20, or
+the build had to settle something the design left open, the build follows the engine and says so
+in [Deviations from the 2026-10-20 design](#deviations-from-the-2026-10-20-design), at the end.
 
 The design came out of the 5.5 evaluation work in action-translation:
 - PR #395 holds the first, one-off design, which this replaces.
@@ -121,7 +123,7 @@ lints|null}]}`.
 1. Orient it so that worse is positive.
 2. Take the candidate − baseline difference of per-golden means, averaged over goldens.
 3. Compute the one-sided 95% upper bound (Welch–Satterthwaite, or a seeded golden-level bootstrap;
-   pick one and document it).
+   pick one and document it). The build uses Welch–Satterthwaite; see Deviations.
 
 The outcome:
 - **PASS** when the bound is below the margin.
@@ -230,3 +232,155 @@ What survives:
   review is still the final word.
 - **fa and zh-cn quality.** They have no human references yet; add them to the manifest when they
   exist.
+
+## Deviations from the 2026-10-20 design
+
+Recorded 2026-12-22, when the build was finished. The build ran against action-translation at
+`241fc37`, package 0.34.1, the head of action-translation PR #498, which adds Sonnet 5.6 and
+Opus 5.6.
+
+### Cost: the engine's prices and policies, not the design's
+
+`--plan` reads prices from the engine's `dist/model-pricing.js` and request policies from
+`dist/models.js`. It does not use the table under Cost, above. Where they differ, the engine is
+right:
+
+- **Cache reads** cost $0.10 per M tokens for Sonnet 5.5 and 5.6, not $0.20. Sonnet 5 and the
+  Opus models stay at $0.20.
+- **The thinking allowance** of 2,000 tokens a draft goes to every model whose
+  `requestPolicyFor(model).alwaysThinks` is true, not to Opus 5.5 alone. At `241fc37` those are
+  Sonnet 5.6 (adaptive, low), Opus 5.5, Opus 5.6 and Fable (adaptive, medium). The figure is
+  still unmeasured, and the plan prints it as UNMEASURED.
+- **The tokenizer factor** of ×1.2 is assumed for Opus 5.6 as well as Opus 5.5, and the plan
+  prints it as assumed.
+- **The worst case** uses `maxTokensFor(model, 'fullDocument')`. That is 128K for a model that
+  always thinks, not 64K.
+- **An unpriced model** is listed as UNPRICED in the plan, and `--yes` refuses it, because the
+  cost stop cannot work without a price.
+
+With the design's prices, the planner gives the design's figures. A test pins them: $35.70 at 6
+draws, $24, $47 and $70 at 4, 8 and 12, +$47 for Opus 5.5, and $149 worst case. With the
+engine's prices at `241fc37`:
+
+| Run (6 draws) | Plan | Stop (1.5×) | Worst case |
+|---|---|---|---|
+| Sonnet 5 against Sonnet 5.5 | $35.57 | $53.36 | $149.37 |
+| Sonnet 5 against Sonnet 5.6 | $37.73 (ml 14.05, fr 10.81, fa 7.29, zh-cn 5.57) | $56.60 | $218.49 |
+| The same, `--also claude-opus-5-6` | $84.58 | $126.88 | $508.33 |
+
+### The non-inferiority bound: Welch–Satterthwaite
+
+The goldens are fixed strata and the draws are replicates within each one.
+
+- **The difference.** For each golden g, take d_g = mean(candidate) − mean(baseline), oriented
+  so that worse is positive. Then D = (1/G) Σ d_g.
+- **The variance.** Var(D) = (1/G²) Σ_g (s²_c,g / n_c,g + s²_b,g / n_b,g).
+- **The degrees of freedom** are Satterthwaite's, taken over all 2G variance terms.
+- **The bound** is D + t(0.95, df) · √Var(D).
+- **The margin** is the multiplier × the baseline's pooled within-golden SD,
+  √(Σ (n_g − 1) s²_g / Σ (n_g − 1)).
+
+A golden-level bootstrap was rejected. ml's chrF gates on one golden, which a bootstrap over
+goldens cannot resample. A bootstrap over draws would add a seed and gain nothing over a t bound
+at these sizes. The t quantile and the incomplete beta behind it are in `lib/stats.mjs`. They sit
+beside the engine's helpers, which are copied unchanged.
+
+### What the rules can decide at the default draws
+
+- **One golden is underpowered.** An exactly equal candidate passes a one-golden metric at 6
+  draws about 47% of the time. The bound sits about t(10)·√(2/6) ≈ 1.05 margins above D. ml's
+  chrF gates only on its hand golden, so at the default ml is likely INCONCLUSIVE, and its
+  edition stays on the old model until the editor reviews. Passing ~80% of the time takes 14
+  draws. Metrics with 5–6 goldens pass ~99%.
+  - `--plan` prints this power for each gating metric and flags any below 80%.
+  - The rule is unchanged. An ml-only top-up is the remedy: rerun with `--languages ml
+    --draws 14` in the same root. It plans at $32.21 for ml, $18 more than the 6 draws already
+    paid for ($14.05), and it writes its own report directory.
+- **Structure with no failures.** When neither arm has a structural failure, the
+  Mantel–Haenszel variance is zero and gives no bound. The rule then falls back to the
+  candidate's pooled one-sided Wilson upper bound, since the risk difference cannot exceed the
+  candidate's own rate.
+  - A clean run therefore needs 39 candidate drafts to PASS.
+  - The standard run has 108, which bounds a clean run at 2.4 points.
+  - A single-language run at 6 draws has 36 (ml) or 18 (zh-cn, fa), and cannot PASS structure.
+    `--plan` says so.
+
+### Rules the design left open
+
+- **"Refuses again"** means 2 or more candidate refusals on one golden, counting all its draws,
+  follow-ups included. The pooled test is Fisher's exact test, one-sided (candidate worse), over
+  the language's goldens, on refusals out of valid draws.
+  - A follow-up brings both models to `--draws` + 6 on that golden, and counts toward the cost
+    stop.
+  - `--also` arms owe no follow-up.
+- **Fewer than 2 valid drafts.** A golden with a gating metric needs 2 scored drafts, because
+  the metric needs a spread. A golden with no gating metric (an edition page) needs 2 valid
+  draws, as written, and leaves its failures to the structure rule.
+- **More missing data never passes.** Each of these is INCONCLUSIVE:
+  - a summary not classified from init's `--report-json`;
+  - a draw planned but never finished;
+  - a successful draft that was not scored;
+  - arms drawn by different engine builds or SDK versions, which a resume after an engine
+    rebuild would produce;
+  - a sweep lecture with no valid candidate draw.
+- **The sweep rule.**
+  - The sweep's refusals form their own "sweep refusals" rule in zh-cn's verdict, with the same
+    tests as the goldens' rule. It FAILs on a repeat refusal on one lecture, or on the pooled
+    Fisher test.
+  - It is INCONCLUSIVE while a follow-up of 6 draws per model is owed.
+  - `--sweep` therefore requires zh-cn in `--languages`.
+  - Lectures come from `_toc.yml` at `main`. Lectures in subdirectories are skipped and listed
+    in the report.
+  - A bare repository name means `QuantEcon/<name>`.
+
+### The command
+
+- **New flags:**
+  - `--max-cost` overrides the 1.5× stop.
+  - `--out` says where `reports/` and `history/` go (the end-to-end test points it at a
+    temporary copy).
+  - `--manifest` names a manifest other than `goldens/manifest.yml`.
+  - `MODEL_EVAL_POLL_MS` sets how often the cost is checked; the default is 15 s.
+- **The margin multiplier** is an optional `marginMultiplier` on a language in the manifest,
+  defaulting to 1. It is validated, and the power line reflects it.
+- **Drawing.** Goldens are drawn one at a time. Within a golden, the deciding pair runs together,
+  each rate-check at its own `--parallel 6`. A rerun resumes, and `--draws` is raised to a run
+  directory's earlier draw count, so a resume never asks rate-check to shrink.
+- **The cost stop** sums `costUSD` over this run's own golden × model and sweep directories,
+  earlier runs' draws in them included. Spend on other languages in the same root does not count.
+  A draw in flight counts only once it finishes. The stop SIGTERMs the rate-checks, which stop
+  their CLIs and leave those draws unfinished.
+- **Exit codes and what is written:**
+  - **0:** every language PASS.
+  - **1:** any FAIL or INCONCLUSIVE, or the cost stop. Each writes a report.
+  - **2:** a usage or setup error, or a rate-check exit 2. No report.
+  - **130:** Ctrl-C, which is forwarded to the detached rate-checks. No report; rerun to resume.
+- **The report directory** is `reports/<date>-<candidate>-vs-<baseline>/`. A run over only some
+  of the manifest's languages appends them (`…-ml`), so a top-up does not overwrite the full
+  run's report.
+- **`--record`:**
+  - It does not record a run stopped at its cost limit.
+  - Recording the same report again appends fresh rows that carry `corrects`, naming the rows
+    they replace.
+  - Rows also carry `generatedAt`, the run's `baseline`, `drawsPerGolden`, `goldens`, `valid`,
+    `infra`, and the measured cost, output and thinking tokens. `history/README.md` lists the
+    fields.
+
+### Scoring
+
+- **`score.py`'s output** also carries:
+  - `model`, `draw` and `errors` on each draft;
+  - `sitesDropped` and `sectionsAligned`;
+  - the gold's own `keepEnglishShare`.
+- **ml lints** are summarised as the `fail` and `warn` lists, counts per lint, `lintTotal`,
+  `headingsIdentical` and `commaSpliceRate`. `lintTotal` is reported, never gating.
+- **The stripper** also drops raw HTML `script`, `pre`, `style` and `textarea` blocks, `(label)=`
+  targets, `+++` and `%` lines. It keeps the bodies of prose directives such as `{note}`, and
+  keeps headings for chrF, but not for keep-English.
+  - Checked on the real goldens: no code reaches prose in any of the 52 files.
+  - The archived ml drafts score 14–18% gold-form.
+  - The two archived drafts that are byte-equal to their seeds score 0.
+- **Section windows.** Where the seed and the gold have different section counts, adoption falls
+  back to one whole-document window.
+- **The ml punctuation exception** covers full stops, colons, and a comma after ഉം (and the
+  ു + ം spelling).
