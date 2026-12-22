@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { REPO_ROOT, goldensOf, loadManifest } from '../lib/manifest.mjs';
-import { buildPlan, draftEstimate, formatPlan } from '../lib/plan.mjs';
+import { ASSUMPTIONS, buildPlan, draftEstimate, formatPlan } from '../lib/plan.mjs';
 import { loadEngine } from '../lib/engine.mjs';
 
 const BIN = path.join(REPO_ROOT, 'bin', 'model-eval.mjs');
@@ -17,9 +17,10 @@ function cli(args, env = {}) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
 }
 
-test('the plan reproduces DESIGN.md: $36 at 6 draws, $24 / $47 / $70 at 4 / 8 / 12, +$47 for Opus', async () => {
+test('with one cache write per cell, the plan reproduces DESIGN.md: $36, $24 / $47 / $70, +$47 for Opus', async () => {
   const engine = await loadEngine(STUB);
-  const plan = (draws, also = []) => buildPlan({ engine, goldens, baseline: 'claude-sonnet-5', candidate: 'claude-sonnet-5-5', also, draws });
+  const a = { ...ASSUMPTIONS, parallel: 1 }; // the design's cost model: only a cell's first draft writes
+  const plan = (draws, also = []) => buildPlan({ engine, goldens, baseline: 'claude-sonnet-5', candidate: 'claude-sonnet-5-5', also, draws, a });
   const six = plan(6);
   assert.equal(six.drafts, 216);
   assert.equal(Math.round(six.totalUSD), 36);
@@ -29,6 +30,19 @@ test('the plan reproduces DESIGN.md: $36 at 6 draws, $24 / $47 / $70 at 4 / 8 / 
   assert.equal(Math.round(plan(6, ['claude-opus-5-5']).alsoUSD), 47);
   assert.equal(Math.round(six.worstUSD), 149);
   assert.equal(six.capUSD, 1.5 * six.totalUSD);
+});
+
+test('the plan prices every draw of a cell first batch (rate-check --parallel 6) as a cache write', async () => {
+  const engine = await loadEngine(STUB);
+  const plan = (draws) => buildPlan({ engine, goldens, baseline: 'claude-sonnet-5', candidate: 'claude-sonnet-5-5', draws });
+  const six = plan(6);
+  assert.equal(six.totalUSD.toFixed(2), '41.56');
+  const g = goldens.find((x) => x.id === 'fr-names');
+  const w = draftEstimate(engine, 'claude-sonnet-5', 'fr', g.source.bytes, { write: true });
+  const r = draftEstimate(engine, 'claude-sonnet-5', 'fr', g.source.bytes);
+  const row = (p) => p.rows.find((x) => x.id === 'fr-names' && x.model === 'claude-sonnet-5');
+  assert.ok(Math.abs(row(six).usd - 6 * w.usd) < 1e-12, 'all 6 draws write');
+  assert.ok(Math.abs(row(plan(8)).usd - (6 * w.usd + 2 * r.usd)) < 1e-12, 'draws 7 and 8 read');
 });
 
 test('an always-thinking model gets the unmeasured thinking allowance; an unknown model is unpriced', async () => {
@@ -56,7 +70,7 @@ test('model-eval --plan on the real manifest exits 0 and lists every golden × m
     assert.match(lines[i + 1], /claude-sonnet-5-5 /);
     assert.match(lines[i + 2], /claude-opus-5-5 /);
   }
-  assert.match(r.stdout, /total\s+\$82\.\d\d/);
+  assert.match(r.stdout, /total\s+\$95\.76/);
   assert.match(r.stdout, /stop\s+the run stops at \$1\d\d\.\d\d \(1\.5× the total/);
   assert.match(r.stdout, /always thinks: \+2,000 thinking tokens a draft \(UNMEASURED\)/);
   assert.match(r.stdout, /sweep\s+not planned/);
