@@ -221,6 +221,9 @@ test('armProblems: missing arm, infra, unfinished, unscored, too few', () => {
   assert.match(armProblems(unscored, ['chrf']).join(' | '), /chrF unscored on 1 draft\(s\): unreadable draft/);
   assert.match(armProblems(arm([{ chrf: 80 }]), ['chrf']).join(' | '), /fewer than 2/);
   assert.deepEqual(armProblems(arm(around('chrf', 80)), ['chrf']), []);
+  // With no gating metric (an edition page), two valid draws suffice; structure judges failures.
+  assert.deepEqual(armProblems(arm([{ chrf: 80 }], { structural: 1 }), []), []);
+  assert.deepEqual(armProblems(arm([{ chrf: 80 }]), []), ['1 valid draws (fewer than 2)']);
 });
 
 // ─── evaluate ───────────────────────────────────────────────────────────────────
