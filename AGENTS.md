@@ -14,7 +14,11 @@ from. The work in flight and its order are in action-translation's handover log,
 - `npm run check`: validate the manifest (no network)
 - `npm run fetch`: fetch every golden into `.goldens/` and verify it (`--out DIR` to put them
   elsewhere)
-- `npm test`: offline tests (`node --test`)
+- `npm test`: offline tests (`node --test`); the end-to-end tests run only when
+  `MODEL_EVAL_ENGINE` names a built action-translation checkout (`npm run test:e2e` alone)
+- `npm run self-test`: the scorer's own checks (`python3 -I lib/score.py --self-test`)
+- `npm run eval -- --engine DIR --baseline M --candidate M --plan`: price a run (no key, no
+  spend); `--yes` instead of `--plan` is the billed run
 
 ## Rules
 

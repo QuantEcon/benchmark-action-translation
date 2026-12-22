@@ -1,0 +1,7 @@
+{
+  "name": "engine-stub",
+  "version": "0.0.0-stub",
+  "private": true,
+  "type": "module",
+  "description": "A stand-in for a built action-translation checkout: only the dist/ exports model-eval --plan reads. Not an engine."
+}

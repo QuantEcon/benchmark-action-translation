@@ -66,6 +66,7 @@ for (const [name, mutate, message] of [
   ['lecture not the source name', (m) => { m.languages.xx.goldens[0].lecture = 'y.md'; }, /lecture/],
   ['id without the language prefix', (m) => { m.languages.xx.goldens[0].id = 'x'; }, /must start with/],
   ['bad localize', (m) => { m.languages.xx.localize = 'Default Rules'; }, /localize/],
+  ['a non-positive margin multiplier', (m) => { m.languages.xx.marginMultiplier = 0; }, /marginMultiplier/],
 ]) {
   test(`validateManifest rejects ${name}`, () => {
     const m = base();
@@ -73,3 +74,11 @@ for (const [name, mutate, message] of [
     assert.throws(() => validateManifest(m), message);
   });
 }
+
+test('goldensOf carries the language margin multiplier, 1 by default', () => {
+  const m = base();
+  assert.equal(goldensOf(m)[0].marginMultiplier, 1);
+  m.languages.xx.marginMultiplier = 1.5;
+  assert.doesNotThrow(() => validateManifest(m));
+  assert.equal(goldensOf(m)[0].marginMultiplier, 1.5);
+});
