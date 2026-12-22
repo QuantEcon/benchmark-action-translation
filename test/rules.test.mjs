@@ -17,6 +17,7 @@ import {
 import {
   fisherExact,
   mhRiskDifference,
+  newcombeUpper,
   normalQuantile,
   studentTQuantile,
   welchUpperBound,
@@ -80,6 +81,24 @@ test('Welch bound by hand: x=[1,2,3], y=[2,2,3,4]', () => {
   assert.ok(Math.abs(w.df - 4.330693) < 1e-6);
   assert.ok(Math.abs(w.upper - (-0.75 + studentTQuantile(0.95, w.df) * 0.75)) < 1e-12);
   assert.deepEqual(welchUpperBound([{ x: [1], y: [2, 3] }]).short, [0]);
+});
+
+test('Welch bound by hand over two strata: D, se = √Σv / G, Satterthwaite df', () => {
+  // s1: x=[1,2,3] (mean 2, var 1), y=[2,2,3,4] (mean 2.75, var 11/12); s2: x=[5,7] (mean 6, var 2), y=[4,4,7] (mean 5, var 3)
+  const w = welchUpperBound([{ x: [1, 2, 3], y: [2, 2, 3, 4] }, { x: [5, 7], y: [4, 4, 7] }]);
+  const v = [1 / 3, 11 / 12 / 4, 2 / 2, 3 / 3];
+  const sumV = v.reduce((a, b) => a + b, 0);
+  const df = sumV ** 2 / (v[0] ** 2 / 2 + v[1] ** 2 / 3 + v[2] ** 2 / 1 + v[3] ** 2 / 2);
+  assert.ok(Math.abs(w.d - 0.125) < 1e-12, String(w.d));
+  assert.ok(Math.abs(w.se - Math.sqrt(sumV) / 2) < 1e-12, String(w.se));
+  assert.ok(Math.abs(w.se - 0.800391) < 1e-6);
+  assert.ok(Math.abs(w.df - df) < 1e-9 && Math.abs(w.df - 4.174285) < 1e-5, String(w.df));
+  assert.ok(Math.abs(w.upper - (0.125 + studentTQuantile(0.95, df) * w.se)) < 1e-12);
+});
+
+test('Newcombe bound: the Wilson bound when clean; 3/108 against 0/108 is 6.75 points', () => {
+  assert.equal(newcombeUpper(0, 36, 0, 36), wilson(0, 36, 1.6448536).hi);
+  assert.ok(Math.abs(newcombeUpper(3, 108, 0, 108) - 0.06749) < 1e-4, String(newcombeUpper(3, 108, 0, 108)));
 });
 
 test('copied stats agree with the engine self-test vectors', () => {
@@ -211,6 +230,36 @@ test('structure: few draws → INCONCLUSIVE; many candidate failures → FAIL; r
   assert.equal(s.candidate.n, 108);
 });
 
+/** Structure rows over `goldens` goldens of `per` draws, with failures spread one per golden. */
+function structureRows(goldens, per, cFails, bFails) {
+  const one = (fails, i) => arm(around('chrf', 80, Array(per - (i < fails ? 1 : 0)).fill(0)), { structural: i < fails ? 1 : 0 });
+  return Array.from({ length: goldens }, (_, i) => ({ id: `g${i}`, candidate: one(cFails, i), baseline: one(bFails, i) }));
+}
+
+test('structure: a run with candidate failures never bounds below a clean run of its size', () => {
+  for (const [goldens, per] of [[6, 6], [18, 6]]) {
+    const clean = structureCheck(structureRows(goldens, per, 0, 0)).bound;
+    for (const bFails of [0, 1, 3]) {
+      let last = -Infinity;
+      for (let cFails = 0; cFails <= 6; cFails++) {
+        const r = structureCheck(structureRows(goldens, per, cFails, bFails));
+        assert.ok(r.bound >= last - 1e-12, `${goldens}×${per}: bound fell from ${last} to ${r.bound} at ${cFails}/${bFails}`);
+        if (bFails === 0 && cFails > 0) assert.ok(r.bound > clean, `${cFails}/0 beat the clean run`);
+        last = r.bound;
+      }
+    }
+  }
+  // The reviewer's cases: ml alone (36 v 36), clean and with one failure each, cannot PASS;
+  // 3 failures against none in 108 v 108 is 6.75 points (Newcombe), not MH's 5.4.
+  assert.equal(structureCheck(structureRows(6, 6, 0, 0)).outcome, INCONCLUSIVE);
+  assert.equal(structureCheck(structureRows(6, 6, 1, 1)).outcome, INCONCLUSIVE);
+  const three = structureCheck(structureRows(18, 6, 3, 0));
+  assert.equal(three.outcome, INCONCLUSIVE);
+  assert.ok(three.bound > three.mh.upperOneSided && Math.abs(three.bound - 0.0675) < 1e-3, String(three.bound));
+  // A clean candidate against a baseline that fails often can PASS on fewer drafts.
+  assert.equal(structureCheck(structureRows(6, 6, 0, 6)).outcome, PASS);
+});
+
 // ─── missing data ───────────────────────────────────────────────────────────────
 
 test('armProblems: missing arm, infra, unfinished, unscored, too few', () => {
@@ -224,6 +273,11 @@ test('armProblems: missing arm, infra, unfinished, unscored, too few', () => {
   // With no gating metric (an edition page), two valid draws suffice; structure judges failures.
   assert.deepEqual(armProblems(arm([{ chrf: 80 }], { structural: 1 }), []), []);
   assert.deepEqual(armProblems(arm([{ chrf: 80 }]), []), ['1 valid draws (fewer than 2)']);
+  // Fields a summary must carry; without them the arm cannot be trusted.
+  assert.deepEqual(armProblems(arm(around('chrf', 80), { engine: null })), ['the summary names no engine build']);
+  assert.deepEqual(armProblems({ ...arm(around('chrf', 80)), notRun: undefined }), ['the summary does not say whether every draw finished']);
+  assert.deepEqual(armProblems(arm(around('chrf', 80), { infra: 2, infraShare: null, attempts: undefined })), ['2 infra failures, but no attempt count to weigh them against']);
+  assert.match(armProblems(arm(around('chrf', 80), { infra: 2, infraShare: null }))[0], /infra failures are 25\.0% of attempts/);
 });
 
 // ─── evaluate ───────────────────────────────────────────────────────────────────
@@ -251,6 +305,64 @@ test('evaluate: equal arms → PASS, with structure pooled', () => {
   assert.equal(r.languages.find((l) => l.language === 'zh-cn').verdict, PASS);
   assert.equal(r.structure[C].outcome, PASS);
   assert.equal(r.engines.consistent, true);
+});
+
+/** 2 fr goldens and 16 zh-cn edition goldens, equal arms: every language PASSes, structure too. */
+function passingRun() {
+  const { goldens, arms } = frRun(80);
+  const zh = Array.from({ length: 16 }, (_, i) => ({ id: `zh-cn-${i}`, language: 'zh-cn', kind: 'edition', lecture: `${i}.md` }));
+  for (const g of zh) arms[g.id] = { [B]: arm(around('chrf', 70)), [C]: arm(around('chrf', 70)) };
+  return { goldens: [...goldens, ...zh], arms };
+}
+
+test('evaluate: each missing-data guard alone turns a passing run INCONCLUSIVE', () => {
+  const run = (mutate) => {
+    const { goldens, arms } = passingRun();
+    mutate(arms);
+    const r = evaluate({ goldens, baseline: B, candidate: C, draws: 6, arms });
+    const lang = (l) => r.languages.find((x) => x.language === l);
+    return { r, fr: lang('fr'), zh: lang('zh-cn') };
+  };
+  const clean = run(() => {});
+  assert.equal(clean.fr.verdict, PASS);
+  assert.equal(clean.zh.verdict, PASS);
+  assert.equal(clean.r.structure[C].outcome, PASS);
+
+  // Each case touches one zh-cn edition arm: no metric gates there, so only the data rule can
+  // catch it, and fr (untouched) still PASSes.
+  const cases = [
+    ['summary not from --report-json', (a) => (a['zh-cn-0'][C].classification = 'legacy'), /classified by legacy/],
+    ['scoring failed', (a) => (a['zh-cn-0'][B].scoreErrors = ['score.py crashed']), /scoring failed: score\.py crashed/],
+    ['a successful draft not scored', (a) => (a['zh-cn-0'][C].scores = a['zh-cn-0'][C].scores.slice(1)), /1 successful drafts were not scored/],
+    ['no engine identity', (a) => (a['zh-cn-0'][C].engine = null), /names no engine build/],
+    ['completion unknown', (a) => delete a['zh-cn-0'][C].notRun, /whether every draw finished/],
+    ['infra with no attempts', (a) => Object.assign(a['zh-cn-0'][C], { infra: 1, infraShare: null, attempts: undefined }), /no attempt count/],
+    ['a draw never finished', (a) => (a['zh-cn-0'][C].notRun = 1), /never finished/],
+    ['too many infra failures', (a) => Object.assign(a['zh-cn-0'][C], { infra: 1, attempts: 7, infraShare: 1 / 7 }), /infra failures are 14\.3%/],
+  ];
+  for (const [name, mutate, why] of cases) {
+    const { fr, zh } = run(mutate);
+    assert.equal(zh.verdict, INCONCLUSIVE, name);
+    const data = zh.comparisons[0].rules.find((x) => x.rule === 'data');
+    assert.ok(data && data.outcome === INCONCLUSIVE, `${name}: a data rule`);
+    assert.ok(zh.comparisons[0].missing.some((m) => why.test(m)), `${name}: ${zh.comparisons[0].missing.join(' | ')}`);
+    assert.equal(fr.verdict, PASS, `${name}: fr is untouched`);
+  }
+
+  // Engines that differ make every language INCONCLUSIVE, structure aside.
+  const mixed = run((a) => (a['zh-cn-0'][C].engine = { ...ENGINE, shaFull: 'b'.repeat(40) }));
+  assert.equal(mixed.r.engines.consistent, false);
+  assert.equal(mixed.r.structure[C].outcome, PASS);
+  for (const l of [mixed.fr, mixed.zh]) {
+    assert.equal(l.verdict, INCONCLUSIVE);
+    assert.ok(l.comparisons[0].missing.some((m) => /engines differ across runs/.test(m)));
+  }
+
+  // A missing arm: the structure rule itself says so, not only the data rule.
+  const gap = run((a) => delete a['zh-cn-0'][C]);
+  assert.equal(gap.r.structure[C].outcome, INCONCLUSIVE);
+  assert.match(gap.r.structure[C].reason, /missing arms on zh-cn-0/);
+  assert.equal(gap.fr.verdict, INCONCLUSIVE, 'pooled structure reaches every language');
 });
 
 test('evaluate: chrF 2 margins worse → FAIL', () => {
