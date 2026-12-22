@@ -206,11 +206,17 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
   const md = readFileSync(path.join(reports, dirName, 'REPORT.md'), 'utf8');
   const json = readFileSync(path.join(reports, dirName, 'report.json'), 'utf8');
   const report = JSON.parse(json);
-  // No local path: the root is <root>, home is ~ (both spellings of the temporary directory).
+  // No local path: the root is <root>, home is ~ (both spellings of the temporary directory),
+  // and the engine, which is outside both, <engine>.
   for (const text of [md, json]) {
-    for (const p of new Set([dir, realpathSync(dir)])) assert.ok(!text.includes(p), `the report holds ${p}`);
+    for (const p of new Set([dir, realpathSync(dir), path.resolve(ENGINE), realpathSync(ENGINE)])) assert.ok(!text.includes(p), `the report holds ${p}`);
   }
   assert.equal(report.run.root, '<root>');
+  assert.equal(report.engine.dir, '<engine>');
+  assert.match(report.engine.sha, /^[0-9a-f]{40}$/);
+  // The languages with only edition goldens say why no quality rule decided them.
+  for (const lang of ['zh-cn', 'fa']) assert.match(md, new RegExp(`^\\| ${lang} \\| .*no quality gate, by design: its goldens are edition pages`, 'm'));
+  assert.doesNotMatch(md, /^\| (ml|fr) \| .*no quality gate/m);
   assert.equal(report.arms.find((a) => a.id === 'ml-x' && a.model === C).runDir, `runs/ml-x/${C}`);
   assert.equal(report.schema, 'model-eval-report/1');
   assert.match(md, new RegExp(`^# ${C} vs ${B}: model-eval`));
@@ -292,6 +298,16 @@ test('model-eval --yes runs end to end against the fake API, writes the report a
   assert.ok(r3.run.spentUSD < report2.run.spentUSD, 'only ml-x counts');
   const full = JSON.parse(readFileSync(path.join(reports, dirName, 'report.json'), 'utf8'));
   assert.equal(full.generatedAt, report2.generatedAt);
+
+  // A smaller run after a larger one in the same root: the cells keep their 3 draws (rate-check
+  // never shrinks a cell), and the report names them as such, not as follow-ups.
+  assert.equal(modelEval([...args, '--languages', 'fa', '--draws', '3', '--yes'], env).status, 1);
+  const small = modelEval([...args, '--languages', 'fa', '--draws', '2', '--yes'], env);
+  assert.equal(small.status, 1, `${small.stdout}\n${small.stderr}`);
+  const r4 = JSON.parse(readFileSync(path.join(reports, `${dirName}-fa`, 'report.json'), 'utf8'));
+  assert.deepEqual(r4.run.followUpsRun, []);
+  assert.deepEqual(r4.run.extraDraws, [{ id: 'fa-x', draws: 3 }]);
+  assert.match(readFileSync(path.join(reports, `${dirName}-fa`, 'REPORT.md'), 'utf8'), /an earlier, larger run in this root left more on fa-x \(3\), and every draw counts/);
 });
 
 test('model-eval stops at the cost cap: draws in flight stopped, report marked stopped, nothing recorded', { skip, timeout: 600000 }, (t) => {
@@ -348,6 +364,14 @@ test('Ctrl-C stops the draws in flight, writes no report, and a rerun resumes', 
   const [name] = readdirOf(path.join(out, 'reports'));
   const report = JSON.parse(readFileSync(path.join(out, 'reports', name, 'report.json'), 'utf8'));
   for (const m of [B, C]) assert.equal(report.arms.find((a) => a.id === 'fa-x' && a.model === m).draws, 2);
+
+  // A draw report with no cost in this evaluation's directories: the stop cannot count it, so
+  // the next run is refused before it fetches or draws anything.
+  writeFileSync(path.join(dir, 'root', 'runs', 'fa-x', B, 'fa', 'x', '9.json'), JSON.stringify({ schema: 'translate-init-report/1', costUSD: null }));
+  const refused = modelEval([...args, '--languages', 'fa', '--yes'], env);
+  assert.equal(refused.status, 2, `${refused.stdout}\n${refused.stderr}`);
+  assert.match(refused.stderr, /holds 1 draw report\(s\) of this evaluation with no costUSD, which the cost stop cannot count/);
+  assert.doesNotMatch(refused.stdout, /Fetching/);
 });
 
 function readdirOf(dir) {
