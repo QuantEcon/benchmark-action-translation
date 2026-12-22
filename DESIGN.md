@@ -257,12 +257,16 @@ right:
 - **The worst case** uses `maxTokensFor(model, 'fullDocument')`. That is 128K for a model that
   always thinks, not 64K.
 - **An unpriced model** is listed as UNPRICED in the plan, and `--yes` refuses it, because the
-  cost stop cannot work without a price.
+  cost stop cannot work without a price. A price counts only if every field the plan reads
+  (`in`, `out`, `cacheRead`, `cacheWrite5m`) is a finite, non-negative number. Otherwise the plan
+  names the bad field. A renamed field would make every estimate NaN, and a NaN stop never fires.
+  `--yes` also refuses a stop that is not a finite, positive amount, and `--max-cost` must be one.
 - **Cache writes.** The design priced one cache write per golden × model. rate-check starts a
-  cell's draws 6 at a time (`--parallel 6`), and none of a batch finds the cache warm, so the
-  plan prices every draw of a cell's first batch as a write: all 6 at the default draws. A
-  follow-up's batch and the sweep's first batch are priced the same way. The stop is 1.5× the
-  plan, so a low plan is the worse error.
+  cell's draws 6 at a time, and none of a batch finds the cache warm, so the plan prices every
+  draw of a cell's first batch as a write: all 6 at the default draws. model-eval passes
+  `--parallel` to rate-check from the same constant (`ASSUMPTIONS.parallel`), not leaving it to
+  rate-check's default. Follow-ups, the goldens' and the sweep's, and the sweep's first batch
+  are priced the same way. The stop is 1.5× the plan, so a low plan is the worse error.
 
 With the design's prices and one write per cell, the planner gives the design's figures. A test
 pins them: $35.70 at 6 draws, $24, $47 and $70 at 4, 8 and 12, +$47 for Opus 5.5, and $149
@@ -280,6 +284,19 @@ stop kills is billed but never counted. The overshoot is at most about one batch
 pair at its cap price: 12 drafts at up to ~$1.30 (a 128K-token draft at $10 per M), roughly $16.
 That figure is for two Sonnets. With `--also` an Opus ($20 per M output) in flight, the overshoot
 is larger.
+
+The stop's total can also miss spend:
+
+- **Interrupted draws.** Each Ctrl-C (or SIGTERM, or a closed terminal) can drop up to one batch
+  of draws in flight from the total. They are billed but never counted, and a resume draws them
+  again, so repeated interruptions add up.
+- **Retries.** The total is the sum of the init reports' `costUSD`. The engine's `costUSD`
+  prices usage from calls that returned a final message, and leaves out attempts that threw
+  before one: retried ones, and a stream cut short. The report's `retries` field counts those
+  attempts, but model-eval does not read it, so their cost is not in the total.
+- **Reports with no cost.** Counted as $0, a report with no `costUSD` would be missed, so it is
+  not counted at all: any such report stops the run (reason `unpriced`, written to the report),
+  and a root that already holds one is refused before anything is fetched.
 
 ### The non-inferiority bound: Welch–Satterthwaite
 
@@ -376,27 +393,48 @@ beside the engine's helpers, which are copied unchanged.
 - **The margin multiplier** is an optional `marginMultiplier` on a language in the manifest,
   defaulting to 1. It is validated, and the power line reflects it.
 - **Drawing.** Goldens are drawn one at a time. Within a golden, the deciding pair runs together,
-  each rate-check at its own `--parallel 6`. A rerun resumes, and `--draws` is raised to a run
+  each rate-check passed `--parallel 6`. A rerun resumes, and `--draws` is raised to a run
   directory's earlier draw count, so a resume never asks rate-check to shrink.
+- **More draws than `--draws`.** The rules read every draw a cell holds. A cell past `--draws`
+  where the candidate refused is reported as a follow-up. Without a refusal, the extra draws come
+  from an earlier, larger run in the same root, and the report names them apart
+  (`run.extraDraws`).
 - **The cost stop** sums `costUSD` over this run's own golden × model and sweep directories,
   earlier runs' draws in them included. Spend on other languages in the same root does not count.
-  A draw in flight counts only once it finishes (see Cost, above, for the overshoot). The stop
-  SIGTERMs the rate-checks, which stop their CLIs and leave those draws unfinished. SIGINT,
-  SIGTERM and SIGHUP to model-eval are passed on the same way, since the rate-checks are
-  detached.
+  A draw in flight counts only once it finishes (see Cost, above, for the overshoot and for
+  reports with no cost). The stop SIGTERMs the rate-checks, which stop their CLIs and leave those
+  draws unfinished. SIGINT, SIGTERM and SIGHUP to model-eval are passed on the same way, since
+  the rate-checks are detached.
+- **No rate-check is left running.** A launch that throws (for example, the log file cannot be
+  opened) stops its batch: the jobs already started are SIGTERMed and waited for, and the run
+  stops with an error. When model-eval exits for any reason, an uncaught error included, it
+  SIGTERMs every rate-check still running.
+- **A cell over the infra limit.** A cell whose infra failures exceed 10% of its attempts is
+  missing data, and a plain rerun reads the same cell again. rate-check's `--redraw-infra` does
+  not help, because the replaced attempts stay in the share, so model-eval has no redraw path.
+  The remedy is manual: move `<root>/runs/<golden>/<model>` out of the root and rerun the same
+  command, ideally at a quieter time. model-eval draws that cell afresh. It is billed again, and
+  the moved run's spend no longer counts toward the stop.
 - **Exit codes and what is written:**
   - **0:** every language PASS.
-  - **1:** any FAIL or INCONCLUSIVE, or the cost stop. Each writes a report.
-  - **2:** a usage or setup error, or a rate-check exit 2. No report.
+  - **1:** any FAIL or INCONCLUSIVE, or the cost stop (a report with no cost included). Each
+    writes a report.
+  - **2:** a usage or setup error, a rate-check exit 2, or a rate-check that could not be
+    started. No report.
   - **130:** Ctrl-C, which is forwarded to the detached rate-checks. No report; rerun to resume.
 - **The report directory** is `reports/<date>-<candidate>-vs-<baseline>/`. A run over only some
   of the manifest's languages appends them (`…-ml`), so a top-up does not overwrite the full
   run's report.
 - **No local path in a report.** Reports are committed to a public repository. The written
-  report names the run's root as `<root>` and the home directory as `~`, and arms' run
-  directories are relative to the root.
+  report names the run's root as `<root>` and the home directory as `~`. An engine checkout
+  outside both is `<engine>`, and its commit identifies it. Arms' run directories are relative to
+  the root. Only whole path segments are replaced, so `/a/root2` is not taken for the root
+  `/a/root`.
+- **The Why column** of REPORT.md's verdict table says when a language has no quality gate.
+  That is by design for zh-cn and fa, whose goldens are edition pages: their chrF is reported
+  for progression only, and refusals and structure decide.
 - **`--record`:**
-  - It does not record a run stopped at its cost limit.
+  - It does not record a run that stopped early: at its cost limit, or on a report with no cost.
   - Recording the same report again appends fresh rows that carry `corrects`, naming the rows
     they replace.
   - Rows also carry `generatedAt`, the run's `baseline`, `drawsPerGolden`, `goldens`, `valid`,
