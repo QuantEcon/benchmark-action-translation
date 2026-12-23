@@ -2,7 +2,7 @@
 # against. Each file is pinned by repository, commit, path, sha256 and size and is fetched at run
 # time (bin/fetch-goldens.mjs verifies every byte). Kinds, provenance and how to add a lecture or a
 # language: goldens/README.md. Pins verified 2026-10-20.
-schema: test-action-translation/goldens/1
+schema: benchmark-action-translation/goldens/1
 languages:
   ml:
     name: Malayalam

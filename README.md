@@ -1,7 +1,9 @@
-# test-action-translation
+# benchmark-action-translation
 
 Golden references and the model-upgrade evaluation for
 [QuantEcon/action-translation](https://github.com/QuantEcon/action-translation).
+
+This repository was called `test-action-translation` until 2026-12-23.
 
 Every time action-translation considers a new Claude model, the same focused evaluation runs
 against the same goldens. A golden is a real lecture from a QuantEcon edition, paired with a

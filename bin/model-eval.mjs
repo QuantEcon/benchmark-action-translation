@@ -47,7 +47,7 @@ const USAGE = `usage: model-eval.mjs --engine DIR --baseline MODEL --candidate M
   --yes        run it (billed): fetch, draw, score, apply the rules, write the report
   --draws      drafts per golden × model (default 6, at least 2)
   --root       working directory for goldens, runs and logs
-               (default ~/.cache/test-action-translation/<baseline>__<candidate>)
+               (default ~/.cache/benchmark-action-translation/<baseline>__<candidate>)
   --record     append one row per language × model to <out>/history/<lang>.jsonl
   --sweep      also draw the candidate once per lecture of these source repositories
                (owner defaults to QuantEcon) in zh-cn; a refusal there owes 6 draws per model
@@ -110,7 +110,7 @@ async function main() {
   if (unknown.length) throw new UsageError(`unknown language(s): ${unknown.join(', ')}`);
   const goldens = goldensOf(manifest, { languages });
   const engine = await loadEngine(o.engine);
-  const root = path.resolve(o.root ?? path.join(os.homedir(), '.cache', 'test-action-translation', `${o.baseline}__${o.candidate}`));
+  const root = path.resolve(o.root ?? path.join(os.homedir(), '.cache', 'benchmark-action-translation', `${o.baseline}__${o.candidate}`));
   if (isInside(root, REPO_ROOT)) throw new UsageError(`--root must be outside this repository: ${root}`);
   if (isInside(root, engine.dir)) throw new UsageError(`--root must be outside the engine checkout: ${root}`);
   const out = path.resolve(o.out);

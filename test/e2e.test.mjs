@@ -137,7 +137,7 @@ function fixtures(dir) {
     languages[lang] = { name: s.name, localize: s.localize, verbatimDirectives: s.verbatimDirectives, goldens: [g] };
   }
   const manifest = path.join(dir, 'manifest.yml');
-  writeFileSync(manifest, stringify({ schema: 'test-action-translation/goldens/1', languages }));
+  writeFileSync(manifest, stringify({ schema: 'benchmark-action-translation/goldens/1', languages }));
 
   // The sweep's source repository: two lectures in the TOC and one in a subdirectory (skipped).
   const lrepo = 'fake-owner/fake-lectures';
