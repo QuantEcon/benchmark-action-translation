@@ -38,7 +38,7 @@ test('goldensOf filters by language and id, and pinsOf lists roles', () => {
 
 const pin = (over = {}) => ({ repo: 'o/r', sha: 'a'.repeat(40), path: 'lectures/x.md', sha256: 'b'.repeat(64), bytes: 10, ...over });
 const base = () => ({
-  schema: 'test-action-translation/goldens/1',
+  schema: 'benchmark-action-translation/goldens/1',
   languages: {
     xx: {
       name: 'Test',

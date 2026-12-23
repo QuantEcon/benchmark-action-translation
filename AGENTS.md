@@ -32,6 +32,6 @@ from. The work in flight and its order are in action-translation's handover log,
 - **History is append-only.** Never edit a line of `history/*.jsonl`. A correction is a new line
   that says what it corrects.
 - **Scratch stays outside the tree.** Run directories and drafts go under
-  `~/.cache/test-action-translation/` by default. `.goldens/` and `.eval/` are git-ignored.
+  `~/.cache/benchmark-action-translation/` by default. `.goldens/` and `.eval/` are git-ignored.
 - **Python is stdlib only**, run as `python3 -I`.
 - **Code changes go through a PR.** Never trust a scripted bulk edit; check its result.

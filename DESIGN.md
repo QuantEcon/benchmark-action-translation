@@ -52,7 +52,7 @@ node bin/model-eval.mjs --engine <action-translation checkout> \
 - **`--sweep`** is optional. Use it for a model generation with new refusal classifiers. It runs
   the candidate × 1 over every lecture of the named source repositories in zh-cn, pinned at their
   `main` sha. A refusal triggers 6 redraws per model on that lecture.
-- **`<root>`** defaults to `~/.cache/test-action-translation/<baseline>__<candidate>`. Never put it
+- **`<root>`** defaults to `~/.cache/benchmark-action-translation/<baseline>__<candidate>`. Never put it
   inside the repository.
 
 **Where rate-check puts things.** rate-check already classifies every draw from init's
